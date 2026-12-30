@@ -833,14 +833,16 @@ var DAR = (function () {
   var SEND_URL = 'https://script.google.com/macros/s/AKfycbyZBrZiW8LQdA0_fOL9RKY-60JfH69vD8uPgqPA2E2rH5m2E4kJTLwCMcP-RpKMh7yb-A/exec';
   var CODE_STORE = 'dar2026.code';
   var QUEUE_STORE = 'dar2026.queue';
-  var APP_VERSION = '2026-3';
+  var APP_VERSION = '2026-4';
   var SEND_TIMEOUT = 25000;
+  var RETRY_EVERY = 60000;  /* while records are waiting, sending is tried again every minute */
   var assessmentId = '';    /* one id per assessment, kept until Reset: a corrected result replaces its own row */
   var lastRecord = null;
   var sendState = 'idle';   /* idle | sending | sent | queued */
   var sentSignature = '';
   var resetArmed = false;
   var flushing = false;
+  var codeRejected = false; /* the register refused the stored access code */
 
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -1539,6 +1541,7 @@ var DAR = (function () {
       var current = lastRecord === record;
       if (data && data.ok) {
         saveStore(CODE_STORE, code);
+        codeRejected = false;
         dequeue(record.id);
         if (current) {
           sendState = 'sent';
@@ -1552,6 +1555,7 @@ var DAR = (function () {
         flushQueue();
       } else if (data && data.error === 'code') {
         saveStore(CODE_STORE, null);
+        codeRejected = true;
         if (current) {
           sendState = 'idle';
           $('accessCode').value = '';
@@ -1568,6 +1572,7 @@ var DAR = (function () {
     }, function () {
       var kept = enqueue(record);
       saveStore(CODE_STORE, code);
+      codeRejected = false;
       if (lastRecord === record) {
         sendState = kept ? 'queued' : 'idle';
         if (kept) { sentSignature = mark; }
@@ -1586,7 +1591,7 @@ var DAR = (function () {
     var queue = readQueue();
     if (!queue.length) { paintPending(); return; }
     var code = loadStore(CODE_STORE, '');
-    if (!code) { paintPending('no-code'); return; }
+    if (!code) { paintPending(codeRejected ? 'bad-code' : 'no-code'); return; }
     if (navigator.onLine === false) { paintPending(); return; }
     var record = queue[0];
     flushing = true;
@@ -1603,11 +1608,17 @@ var DAR = (function () {
         flushQueue();
       } else if (data && data.error === 'code') {
         saveStore(CODE_STORE, null);
+        codeRejected = true;
         paintPending('bad-code');
       } else {
         paintPending();
       }
     }, function () { flushing = false; paintPending(); });
+  }
+  /* A weak connection can fail without ever going "offline", so waiting records are tried again
+     every minute and whenever the doctor comes back to the calculator. */
+  function retryWaiting() {
+    if (SEND_URL && readQueue().length) { flushQueue(); }
   }
 
   /* ----- Wiring ----- */
@@ -1686,7 +1697,11 @@ var DAR = (function () {
     $('printBtn').className = 'btn';
     $('dataNote').hidden = false;
     paintSend();
+    paintPending();            /* waiting records are announced at once, before the first attempt ends */
     flushQueue();
+    window.setInterval(retryWaiting, RETRY_EVERY);
+    doc.addEventListener('visibilitychange', function () { if (!doc.hidden) { retryWaiting(); } });
+    window.addEventListener('pageshow', retryWaiting);
   }
 
   syncPregnancyWithSex();
